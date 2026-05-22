@@ -1,0 +1,13 @@
+services:
+  regenesis-sync-data:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: regenesis-sync-data
+    hostname: regenesis-sync-data
+    env_file: .env
+    volumes:
+      - .:/app
+    network_mode: host
+
+    restart: unless-stopped

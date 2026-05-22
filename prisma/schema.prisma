@@ -1,0 +1,205 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+generator client {
+  provider  = "prisma-client-py"
+  interface = "asyncio"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ======================================================
+// LOCATION
+// ======================================================
+model location {
+  id         Int       @id @default(autoincrement())
+  name       String?
+  latitude   Float?
+  longitude  Float?
+  metadata   Json?
+
+  // relations
+  sessions     session[]
+  songs        songs[]
+  disclaimers  user_disclaimer[]
+  ratings      user_rating[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime? @updatedAt @db.Timestamptz(6)
+
+  @@index([name])
+  @@unique([name])
+}
+
+// ======================================================
+// POD (many-to-many with User)
+// ======================================================
+model pod {
+  id      Int      @id @default(autoincrement())
+  name    String   @unique
+  code    String?  @unique
+
+  // sebelumnya: users user[] @relation("UserPods")
+  users   user[]        // one-to-many, tidak pakai nama relation khusus lagi
+
+  sessions     session[]
+  songs        songs[]
+  disclaimers  user_disclaimer[]
+  ratings      user_rating[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime? @updatedAt @db.Timestamptz(6)
+
+  @@index([name])
+  @@index([code])
+}
+
+
+// ======================================================
+// USER
+// ======================================================
+model user {
+  id        Int      @id @default(autoincrement())
+  timestamp DateTime? @db.Timestamptz(6)
+  name      String?
+
+  podId     Int?          // kolom baru di tabel user
+  pod       pod?  @relation(fields: [podId], references: [id])
+
+  sessions       session[]
+  songs          songs[]
+  disclaimers    user_disclaimer[]
+  ratings        user_rating[]
+
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt DateTime? @updatedAt @db.Timestamptz(6)
+
+  @@index([name])
+  @@index([podId])
+  @@unique([name, podId])
+}
+
+// ======================================================
+// SESSION
+// ======================================================
+model session {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  timestamp   DateTime? @db.Timestamptz(6)
+  measurement String?
+  value       String?
+
+  userId      Int?
+  user        user?     @relation(fields: [userId], references: [id])
+
+  podId       Int?
+  pod         pod?      @relation(fields: [podId], references: [id])
+
+  locationId  Int?
+  location    location? @relation(fields: [locationId], references: [id])
+
+  deletedAt   DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime?  @updatedAt @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([podId])
+  @@index([locationId])
+  @@index([timestamp])
+  @@unique([timestamp, measurement, value, userId, podId, locationId])
+}
+
+// ======================================================
+// SONGS
+// ======================================================
+model songs {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  timestamp   DateTime? @db.Timestamptz(6)
+  measurement String?
+  value       String?
+
+  userId      Int?
+  user        user?     @relation(fields: [userId], references: [id])
+
+  podId       Int?
+  pod         pod?      @relation(fields: [podId], references: [id])
+
+  locationId  Int?
+  location    location? @relation(fields: [locationId], references: [id])
+
+  deletedAt   DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime?  @updatedAt @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([podId])
+  @@index([locationId])
+  @@index([timestamp])
+  @@unique([timestamp, measurement, value, userId, podId, locationId])
+}
+
+// ======================================================
+// USER DISCLAIMER
+// ======================================================
+model user_disclaimer {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  timestamp   DateTime? @db.Timestamptz(6)
+
+  measurement String?
+  field       String?
+  value       String?
+
+  userId      Int?
+  user        user?     @relation(fields: [userId], references: [id])
+
+  podId       Int?
+  pod         pod?      @relation(fields: [podId], references: [id])
+
+  locationId  Int?
+  location    location? @relation(fields: [locationId], references: [id])
+
+  deletedAt   DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime?  @updatedAt @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([podId])
+  @@index([locationId])
+  @@index([timestamp])
+  @@unique([timestamp, measurement, field, value, userId, podId, locationId])
+}
+
+// ======================================================
+// USER RATING
+// ======================================================
+model user_rating {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  timestamp   DateTime? @db.Timestamptz(6)
+
+  measurement String?
+  field       String?
+  value       String?
+
+  userId      Int?
+  user        user?     @relation(fields: [userId], references: [id])
+
+  podId       Int?
+  pod         pod?      @relation(fields: [podId], references: [id])
+
+  locationId  Int?
+  location    location? @relation(fields: [locationId], references: [id])
+
+  deletedAt   DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime?  @updatedAt @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([podId])
+  @@index([locationId])
+  @@index([timestamp])
+  @@unique([timestamp, measurement, field, value, userId, podId, locationId])
+}
