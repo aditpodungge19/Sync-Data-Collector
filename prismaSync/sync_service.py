@@ -5,7 +5,7 @@ import os
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List, Set, Tuple, Union, Callable
 
-from prisma.models import session, songs, user_disclaimer, user_rating, pod, pod
+from prisma.models import session, songs, user_disclaimer, user_rating, rating_energy, rating_pleasant, pod
 
 from .event_repository import InfluxEventRepository
 
@@ -25,13 +25,15 @@ class InfluxPrismaSyncService:
         self.location_metadata = location_metadata
         self.client = client
         self.log = logging.getLogger(__name__)
-        self.log = logging.getLogger(__name__)
         # Allow integrity checks / dedup to be toggled via environment variable.
         # Default is enabled ("true") so duplicates are cleaned up automatically.
         dedup_flag = os.getenv("PRISMA_DEDUP_ENABLED", "true").strip().lower()
         self.enable_dedup = dedup_flag in ("1", "true", "yes", "y")
 
     async def _prepare(self):
+        if hasattr(self, '_cached_pod_id'):
+            return self._cached_repo, self._cached_pod_id, self._cached_location_id
+
         repo = InfluxEventRepository(self.client)
         pod_id = await repo._get_or_create_pod_id(self.server_id)
 
@@ -43,6 +45,10 @@ class InfluxPrismaSyncService:
                 long=self.location_long,
                 raw_json=self.location_metadata,
             )
+
+        self._cached_repo = repo
+        self._cached_pod_id = pod_id
+        self._cached_location_id = location_id
         return repo, pod_id, location_id
 
     async def sync_songs(self, tables) -> int:
@@ -233,6 +239,96 @@ class InfluxPrismaSyncService:
         print(f"[INFO] Synced {created_count} user_rating rows for server {self.server_id}")
         return created_count
 
+    async def sync_rating_energy(self, tables) -> int:
+        repo, pod_id, location_id = await self._prepare()
+        created_count = 0
+        total_records = 0
+        skipped_no_timestamp = 0
+        skipped_no_value = 0
+        duplicates = 0
+
+        for table in tables:
+            for record in table.records:
+                total_records += 1
+                timestamp = record.get_time()
+                if timestamp is None:
+                    skipped_no_timestamp += 1
+                    continue
+
+                raw_value = record.get_value()
+                if raw_value is None:
+                    skipped_no_value += 1
+                    continue
+
+                field_name = record.values.get("_field") or record.values.get("field")
+                value = str(raw_value)
+                measurement = record.get_measurement()
+
+                user_name = record.values.get("user")
+                user_id = await repo._get_or_create_user_id(user_name, pod_id, timestamp)
+
+                created = await repo._create_rating_energy_from_record(
+                    timestamp=timestamp,
+                    field=field_name,
+                    value=value,
+                    pod_id=pod_id,
+                    measurement=measurement,
+                    user_id=user_id,
+                    location_id=location_id,
+                )
+                if created is False:
+                    duplicates += 1
+                elif created is not None:
+                    created_count += 1
+
+        self.log.info(f"[INFO] rating_energy[{self.server_id}] Influx records={total_records}, created={created_count}, duplicates={duplicates}, skipped_no_timestamp={skipped_no_timestamp}, skipped_no_value={skipped_no_value}")
+        return created_count
+
+    async def sync_rating_pleasant(self, tables) -> int:
+        repo, pod_id, location_id = await self._prepare()
+        created_count = 0
+        total_records = 0
+        skipped_no_timestamp = 0
+        skipped_no_value = 0
+        duplicates = 0
+
+        for table in tables:
+            for record in table.records:
+                total_records += 1
+                timestamp = record.get_time()
+                if timestamp is None:
+                    skipped_no_timestamp += 1
+                    continue
+
+                raw_value = record.get_value()
+                if raw_value is None:
+                    skipped_no_value += 1
+                    continue
+
+                field_name = record.values.get("_field") or record.values.get("field")
+                value = str(raw_value)
+                measurement = record.get_measurement()
+
+                user_name = record.values.get("user")
+                user_id = await repo._get_or_create_user_id(user_name, pod_id, timestamp)
+
+                created = await repo._create_rating_pleasant_from_record(
+                    timestamp=timestamp,
+                    field=field_name,
+                    value=value,
+                    pod_id=pod_id,
+                    measurement=measurement,
+                    user_id=user_id,
+                    location_id=location_id,
+                )
+                if created is False:
+                    duplicates += 1
+                elif created is not None:
+                    created_count += 1
+
+        self.log.info(f"[INFO] rating_pleasant[{self.server_id}] Influx records={total_records}, created={created_count}, duplicates={duplicates}, skipped_no_timestamp={skipped_no_timestamp}, skipped_no_value={skipped_no_value}")
+        return created_count
+
     async def ensure_data_integrity(self, time_range: str = "0") -> Dict[str, Any]:
         """
         Ensure data integrity between InfluxDB and PostgreSQL.
@@ -264,7 +360,9 @@ class InfluxPrismaSyncService:
                 ("songs", self._check_songs_integrity),
                 ("session", self._check_sessions_integrity),
                 ("user_disclaimer", self._check_disclaimers_integrity),
-                ("user_rating", self._check_ratings_integrity)
+                ("user_rating", self._check_ratings_integrity),
+                ("rating_energy", self._check_rating_energy_integrity),
+                ("rating_pleasant", self._check_rating_pleasant_integrity),
             ]
             
             # Check each table
@@ -293,57 +391,6 @@ class InfluxPrismaSyncService:
                 "details": str(e)
             }
 
-    async def safe_sync_data(self, data_type: str, time_range: str = "0") -> Dict[str, Any]:
-        """
-        Synchronize data with duplicate checking.
-        
-        Args:
-            data_type: Data type (songs, session, etc.)
-            time_range: Time range for synchronization
-            
-        Returns:
-            Synchronization result
-        """
-        sync_methods = {
-            "songs": self.sync_songs,
-            "session": self.sync_sessions,
-            "user_disclaimer": self.sync_user_disclaimers,
-            "user_rating": self.sync_user_ratings
-        }
-        
-        if data_type not in sync_methods:
-            return {"status": "error", "message": f"Unsupported data type: {data_type}"}
-        
-        try:
-            # 1. Check data integrity first
-            self.log.info(f"Checking {data_type} data integrity...")
-            
-            if integrity_check["status"] != "success":
-                self.log.warning("Warning: Found data integrity issues before synchronization")
-            
-            # 2. Perform synchronization
-            self.log.info(f"Starting {data_type} synchronization...")
-            
-            # 3. Verify synchronization results
-            self.log.info("Verifying synchronization results...")
-            verification = await self.verify_data_consistency(time_range)
-            
-            return {
-                "status": "success",
-                "sync_result": sync_result,
-                "verification": verification,
-                "integrity_check": integrity_check
-            }
-            
-        except Exception as e:
-            error_msg = f"Failed to synchronize {data_type}: {str(e)}"
-            self.log.error(error_msg)
-            return {
-                "status": "error",
-                "message": error_msg,
-                "error": str(e)
-            }
-
     async def _check_songs_integrity(self, time_range: str) -> Dict[str, Any]:
         """Check and fix songs data integrity."""
         self.log.info("Checking songs data integrity...")
@@ -362,7 +409,7 @@ class InfluxPrismaSyncService:
         
         for song in pg_songs:
             # Create unique hash based on key data
-            hash_data = f"{song.timestamp.isoformat()}-{song.podId}-{song.userId or ''}-{song.value or ''}"
+            hash_data = f"{song.timestamp.isoformat()}-{song.podId}-{song.userId or ''}-{song.value or ''}-{song.measurement or ''}-{song.locationId or ''}"
             hash_obj = hashlib.md5(hash_data.encode()).hexdigest()
             
             if hash_obj in pg_hashes:
@@ -383,8 +430,7 @@ class InfluxPrismaSyncService:
             # Sort by timestamp (oldest first) to keep the oldest data
             duplicates_sorted = sorted(duplicates, key=lambda x: x["timestamp"])
             
-            # Save IDs for validation before deletion
-            ids_to_delete = [dup["id"] for dup in duplicates_sorted[1:]]  # Save all except the first
+            ids_to_delete = [dup["id"] for dup in duplicates_sorted]
             
             # 1. Validate data before deletion
             valid_duplicates = []
@@ -470,7 +516,7 @@ class InfluxPrismaSyncService:
 
         # Use a hash based on timestamp + podId + userId + value + measurement
         for s in pg_sessions:
-            hash_data = f"{s.timestamp.isoformat()}-{s.podId}-{s.userId or ''}-{s.value or ''}-{s.measurement or ''}"
+            hash_data = f"{s.timestamp.isoformat()}-{s.podId}-{s.userId or ''}-{s.value or ''}-{s.measurement or ''}-{s.locationId or ''}"
             hash_obj = hashlib.md5(hash_data.encode()).hexdigest()
 
             if hash_obj in pg_hashes:
@@ -485,7 +531,7 @@ class InfluxPrismaSyncService:
             self.log.warning(f"Found {len(duplicates)} potential duplicates in session table")
 
             duplicates_sorted = sorted(duplicates, key=lambda x: x["timestamp"])
-            ids_to_delete = [dup["id"] for dup in duplicates_sorted[1:]]  # keep first
+            ids_to_delete = [dup["id"] for dup in duplicates_sorted]
 
             valid_duplicates: List[int] = []
             for dup_id in ids_to_delete:
@@ -552,7 +598,7 @@ class InfluxPrismaSyncService:
         duplicates: List[Dict[str, Any]] = []
 
         for d in pg_disclaimers:
-            hash_data = f"{d.timestamp.isoformat()}-{d.podId}-{d.userId or ''}-{d.field or ''}-{d.value or ''}-{d.measurement or ''}"
+            hash_data = f"{d.timestamp.isoformat()}-{d.podId}-{d.userId or ''}-{d.field or ''}-{d.value or ''}-{d.measurement or ''}-{d.locationId or ''}"
             hash_obj = hashlib.md5(hash_data.encode()).hexdigest()
 
             if hash_obj in pg_hashes:
@@ -567,7 +613,7 @@ class InfluxPrismaSyncService:
             self.log.warning(f"Found {len(duplicates)} potential duplicates in user_disclaimer table")
 
             duplicates_sorted = sorted(duplicates, key=lambda x: x["timestamp"])
-            ids_to_delete = [dup["id"] for dup in duplicates_sorted[1:]]
+            ids_to_delete = [dup["id"] for dup in duplicates_sorted]
 
             valid_duplicates: List[int] = []
             for dup_id in ids_to_delete:
@@ -635,7 +681,7 @@ class InfluxPrismaSyncService:
         duplicates: List[Dict[str, Any]] = []
 
         for r in pg_ratings:
-            hash_data = f"{r.timestamp.isoformat()}-{r.podId}-{r.userId or ''}-{r.field or ''}-{r.value or ''}-{r.measurement or ''}"
+            hash_data = f"{r.timestamp.isoformat()}-{r.podId}-{r.userId or ''}-{r.field or ''}-{r.value or ''}-{r.measurement or ''}-{r.locationId or ''}"
             hash_obj = hashlib.md5(hash_data.encode()).hexdigest()
 
             if hash_obj in pg_hashes:
@@ -650,7 +696,7 @@ class InfluxPrismaSyncService:
             self.log.warning(f"Found {len(duplicates)} potential duplicates in user_rating table")
 
             duplicates_sorted = sorted(duplicates, key=lambda x: x["timestamp"])
-            ids_to_delete = [dup["id"] for dup in duplicates_sorted[1:]]
+            ids_to_delete = [dup["id"] for dup in duplicates_sorted]
 
             valid_duplicates: List[int] = []
             for dup_id in ids_to_delete:
@@ -697,6 +743,168 @@ class InfluxPrismaSyncService:
         return {
             "status": "checked",
             "postgres_count": len(pg_ratings),
+            "duplicates_found": len(duplicates),
+            "duplicate_ids": [d["id"] for d in duplicates],
+            "fixed_issues": fixed_issues,
+            "needs_fix": len(duplicates) > 0,
+        }
+
+    async def _check_rating_energy_integrity(self, time_range: str) -> Dict[str, Any]:
+        """Check and fix rating_energy data integrity (remove duplicates)."""
+        self.log.info("Checking rating_energy data integrity...")
+        repo = InfluxEventRepository(self.client)
+        pod_id = await repo._get_or_create_pod_id(self.server_id)
+
+        pg_records = await rating_energy.prisma(self.client).find_many(
+            where={"podId": pod_id},
+            order={"timestamp": "asc"},
+        )
+
+        pg_hashes: Set[str] = set()
+        duplicates: List[Dict[str, Any]] = []
+
+        for r in pg_records:
+            hash_data = f"{r.timestamp.isoformat()}-{r.podId}-{r.userId or ''}-{r.field or ''}-{r.value or ''}-{r.measurement or ''}-{r.locationId or ''}"
+            hash_obj = hashlib.md5(hash_data.encode()).hexdigest()
+            if hash_obj in pg_hashes:
+                duplicates.append({"id": r.id, "timestamp": r.timestamp})
+            else:
+                pg_hashes.add(hash_obj)
+
+        fixed_issues = 0
+        failed_deletions: List[Tuple[int, str]] = []
+
+        if duplicates:
+            self.log.warning(f"Found {len(duplicates)} potential duplicates in rating_energy table")
+            duplicates_sorted = sorted(duplicates, key=lambda x: x["timestamp"])
+            ids_to_delete = [dup["id"] for dup in duplicates_sorted]
+
+            valid_duplicates: List[int] = []
+            for dup_id in ids_to_delete:
+                try:
+                    dup_data = await rating_energy.prisma(self.client).find_unique(where={"id": dup_id})
+                    if dup_data:
+                        is_duplicate = any(
+                            d.timestamp == dup_data.timestamp
+                            and getattr(d, "podId", None) == dup_data.podId
+                            and getattr(d, "userId", None) == dup_data.userId
+                            and getattr(d, "field", None) == dup_data.field
+                            and getattr(d, "value", None) == dup_data.value
+                            and getattr(d, "measurement", None) == dup_data.measurement
+                            and getattr(d, "locationId", None) == dup_data.locationId
+                            for d in pg_records
+                            if d.id != dup_id
+                        )
+                        if is_duplicate:
+                            valid_duplicates.append(dup_id)
+                except Exception as e:
+                    self.log.error(f"Duplicate validation failed for rating_energy ID {dup_id}: {str(e)}")
+
+            if valid_duplicates:
+                try:
+                    for dup_id in valid_duplicates:
+                        try:
+                            record = await rating_energy.prisma(self.client).find_unique(where={"id": dup_id})
+                            if record:
+                                await rating_energy.prisma(self.client).delete(where={"id": dup_id})
+                                fixed_issues += 1
+                                self.log.info(f"✅ Successfully deleted duplicate rating_energy ID: {dup_id}")
+                            else:
+                                self.log.warning(f"rating_energy with ID {dup_id} not found, skipping...")
+                        except Exception as e:
+                            failed_deletions.append((dup_id, str(e)))
+                            self.log.error(f"❌ Failed to delete duplicate rating_energy ID {dup_id}: {str(e)}")
+                except Exception as e:
+                    self.log.critical(f"❌ Critical error while deleting rating_energy duplicates: {str(e)}")
+                    raise
+
+            if failed_deletions:
+                self.log.warning(f"Failed to delete {len(failed_deletions)} duplicate rating_energy records")
+
+        return {
+            "status": "checked",
+            "postgres_count": len(pg_records),
+            "duplicates_found": len(duplicates),
+            "duplicate_ids": [d["id"] for d in duplicates],
+            "fixed_issues": fixed_issues,
+            "needs_fix": len(duplicates) > 0,
+        }
+
+    async def _check_rating_pleasant_integrity(self, time_range: str) -> Dict[str, Any]:
+        """Check and fix rating_pleasant data integrity (remove duplicates)."""
+        self.log.info("Checking rating_pleasant data integrity...")
+        repo = InfluxEventRepository(self.client)
+        pod_id = await repo._get_or_create_pod_id(self.server_id)
+
+        pg_records = await rating_pleasant.prisma(self.client).find_many(
+            where={"podId": pod_id},
+            order={"timestamp": "asc"},
+        )
+
+        pg_hashes: Set[str] = set()
+        duplicates: List[Dict[str, Any]] = []
+
+        for r in pg_records:
+            hash_data = f"{r.timestamp.isoformat()}-{r.podId}-{r.userId or ''}-{r.field or ''}-{r.value or ''}-{r.measurement or ''}-{r.locationId or ''}"
+            hash_obj = hashlib.md5(hash_data.encode()).hexdigest()
+            if hash_obj in pg_hashes:
+                duplicates.append({"id": r.id, "timestamp": r.timestamp})
+            else:
+                pg_hashes.add(hash_obj)
+
+        fixed_issues = 0
+        failed_deletions: List[Tuple[int, str]] = []
+
+        if duplicates:
+            self.log.warning(f"Found {len(duplicates)} potential duplicates in rating_pleasant table")
+            duplicates_sorted = sorted(duplicates, key=lambda x: x["timestamp"])
+            ids_to_delete = [dup["id"] for dup in duplicates_sorted]
+
+            valid_duplicates: List[int] = []
+            for dup_id in ids_to_delete:
+                try:
+                    dup_data = await rating_pleasant.prisma(self.client).find_unique(where={"id": dup_id})
+                    if dup_data:
+                        is_duplicate = any(
+                            d.timestamp == dup_data.timestamp
+                            and getattr(d, "podId", None) == dup_data.podId
+                            and getattr(d, "userId", None) == dup_data.userId
+                            and getattr(d, "field", None) == dup_data.field
+                            and getattr(d, "value", None) == dup_data.value
+                            and getattr(d, "measurement", None) == dup_data.measurement
+                            and getattr(d, "locationId", None) == dup_data.locationId
+                            for d in pg_records
+                            if d.id != dup_id
+                        )
+                        if is_duplicate:
+                            valid_duplicates.append(dup_id)
+                except Exception as e:
+                    self.log.error(f"Duplicate validation failed for rating_pleasant ID {dup_id}: {str(e)}")
+
+            if valid_duplicates:
+                try:
+                    for dup_id in valid_duplicates:
+                        try:
+                            record = await rating_pleasant.prisma(self.client).find_unique(where={"id": dup_id})
+                            if record:
+                                await rating_pleasant.prisma(self.client).delete(where={"id": dup_id})
+                                fixed_issues += 1
+                                self.log.info(f"✅ Successfully deleted duplicate rating_pleasant ID: {dup_id}")
+                            else:
+                                self.log.warning(f"rating_pleasant with ID {dup_id} not found, skipping...")
+                        except Exception as e:
+                            failed_deletions.append((dup_id, str(e)))
+                            self.log.error(f"❌ Failed to delete duplicate rating_pleasant ID {dup_id}: {str(e)}")
+                except Exception as e:
+                    self.log.critical(f"❌ Critical error while deleting rating_pleasant duplicates: {str(e)}")
+                    raise
+
+            if failed_deletions:
+                self.log.warning(f"Failed to delete {len(failed_deletions)} duplicate rating_pleasant records")
+
+        return {
+            "status": "checked",
+            "postgres_count": len(pg_records),
             "duplicates_found": len(duplicates),
             "duplicate_ids": [d["id"] for d in duplicates],
             "fixed_issues": fixed_issues,
@@ -803,7 +1011,7 @@ class InfluxPrismaSyncService:
             remaining_duplicates = []
             
             for song in pg_songs:
-                hash_data = f"{song.timestamp.isoformat()}-{song.podId}-{song.userId or ''}-{song.value or ''}"
+                hash_data = f"{song.timestamp.isoformat()}-{song.podId}-{song.userId or ''}-{song.value or ''}-{song.measurement or ''}-{song.locationId or ''}"
                 hash_obj = hashlib.md5(hash_data.encode()).hexdigest()
                 
                 if hash_obj in current_hashes:

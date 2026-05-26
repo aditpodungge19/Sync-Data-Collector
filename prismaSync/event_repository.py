@@ -5,7 +5,7 @@ from typing import Any, Dict, Optional
 
 from prisma import Json
 from prisma.errors import UniqueViolationError
-from prisma.models import location, pod, user, session, songs, user_disclaimer, user_rating
+from prisma.models import location, pod, user, session, songs, user_disclaimer, user_rating, rating_energy, rating_pleasant
 
 
 log = logging.getLogger(__name__)
@@ -46,6 +46,13 @@ class InfluxEventRepository:
                 data=data,
             )
             return created.id
+        except UniqueViolationError:
+            # Race: another coroutine created the same user between our find_first and create.
+            # Re-fetch so we return the real id instead of None.
+            existing = await user.prisma(self.client).find_first(
+                where={"name": user_name, "podId": pod_id},
+            )
+            return existing.id if existing is not None else None
         except Exception:
             log.error(
                 "Error _get_or_create_user_id(%s, pod_id=%s): %s",
@@ -102,6 +109,11 @@ class InfluxEventRepository:
                 },
             )
             return created.id
+        except UniqueViolationError:
+            existing = await pod.prisma(self.client).find_first(
+                where={"code": pod_code},
+            )
+            return existing.id if existing is not None else None
         except Exception:
             log.error(
                 "Error _get_or_create_pod_id(%s): %s",
@@ -123,6 +135,11 @@ class InfluxEventRepository:
                 data={"name": location_name},
             )
             return created.id
+        except UniqueViolationError:
+            existing = await location.prisma(self.client).find_first(
+                where={"name": location_name},
+            )
+            return existing.id if existing is not None else None
         except Exception:
             log.error(
                 "Error _get_or_create_location_id(%s): %s",
@@ -209,6 +226,50 @@ class InfluxEventRepository:
 
     async def _create_user_rating_from_record(self, timestamp, field, value, pod_id: Optional[int], measurement, user_id: Optional[int], location_id: Optional[int] = None):
         Model = user_rating
+        where = {
+            "timestamp": timestamp,
+            "measurement": measurement,
+            "field": field,
+            "value": value,
+            "userId": user_id,
+            "podId": pod_id,
+            "locationId": location_id,
+        }
+        data = {
+            "timestamp": timestamp,
+            "measurement": measurement,
+            "field": field,
+            "value": value,
+            "userId": user_id,
+            "podId": pod_id,
+            "locationId": location_id,
+        }
+        return await self._create_if_not_exists(Model, where, data)
+
+    async def _create_rating_energy_from_record(self, timestamp, field, value, pod_id: Optional[int], measurement, user_id: Optional[int], location_id: Optional[int] = None):
+        Model = rating_energy
+        where = {
+            "timestamp": timestamp,
+            "measurement": measurement,
+            "field": field,
+            "value": value,
+            "userId": user_id,
+            "podId": pod_id,
+            "locationId": location_id,
+        }
+        data = {
+            "timestamp": timestamp,
+            "measurement": measurement,
+            "field": field,
+            "value": value,
+            "userId": user_id,
+            "podId": pod_id,
+            "locationId": location_id,
+        }
+        return await self._create_if_not_exists(Model, where, data)
+
+    async def _create_rating_pleasant_from_record(self, timestamp, field, value, pod_id: Optional[int], measurement, user_id: Optional[int], location_id: Optional[int] = None):
+        Model = rating_pleasant
         where = {
             "timestamp": timestamp,
             "measurement": measurement,

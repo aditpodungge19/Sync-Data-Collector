@@ -24,10 +24,12 @@ model location {
   metadata   Json?
 
   // relations
-  sessions     session[]
-  songs        songs[]
-  disclaimers  user_disclaimer[]
-  ratings      user_rating[]
+  sessions          session[]
+  songs             songs[]
+  disclaimers       user_disclaimer[]
+  ratings           user_rating[]
+  energy_ratings    rating_energy[]
+  pleasant_ratings  rating_pleasant[]
 
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   updatedAt DateTime? @updatedAt @db.Timestamptz(6)
@@ -47,10 +49,12 @@ model pod {
   // sebelumnya: users user[] @relation("UserPods")
   users   user[]        // one-to-many, tidak pakai nama relation khusus lagi
 
-  sessions     session[]
-  songs        songs[]
-  disclaimers  user_disclaimer[]
-  ratings      user_rating[]
+  sessions          session[]
+  songs             songs[]
+  disclaimers       user_disclaimer[]
+  ratings           user_rating[]
+  energy_ratings    rating_energy[]
+  pleasant_ratings  rating_pleasant[]
 
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   updatedAt DateTime? @updatedAt @db.Timestamptz(6)
@@ -71,10 +75,12 @@ model user {
   podId     Int?          // kolom baru di tabel user
   pod       pod?  @relation(fields: [podId], references: [id])
 
-  sessions       session[]
-  songs          songs[]
-  disclaimers    user_disclaimer[]
-  ratings        user_rating[]
+  sessions          session[]
+  songs             songs[]
+  disclaimers       user_disclaimer[]
+  ratings           user_rating[]
+  energy_ratings    rating_energy[]
+  pleasant_ratings  rating_pleasant[]
 
   createdAt DateTime @default(now()) @db.Timestamptz(6)
   updatedAt DateTime? @updatedAt @db.Timestamptz(6)
@@ -196,6 +202,68 @@ model user_rating {
   deletedAt   DateTime? @db.Timestamptz(6)
   createdAt   DateTime  @default(now()) @db.Timestamptz(6)
   updatedAt   DateTime?  @updatedAt @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([podId])
+  @@index([locationId])
+  @@index([timestamp])
+  @@unique([timestamp, measurement, field, value, userId, podId, locationId])
+}
+
+// ======================================================
+// RATING ENERGY
+// ======================================================
+model rating_energy {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  timestamp   DateTime? @db.Timestamptz(6)
+
+  measurement String?
+  field       String?
+  value       String?
+
+  userId      Int?
+  user        user?     @relation(fields: [userId], references: [id])
+
+  podId       Int?
+  pod         pod?      @relation(fields: [podId], references: [id])
+
+  locationId  Int?
+  location    location? @relation(fields: [locationId], references: [id])
+
+  deletedAt   DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime? @updatedAt @db.Timestamptz(6)
+
+  @@index([userId])
+  @@index([podId])
+  @@index([locationId])
+  @@index([timestamp])
+  @@unique([timestamp, measurement, field, value, userId, podId, locationId])
+}
+
+// ======================================================
+// RATING PLEASANT
+// ======================================================
+model rating_pleasant {
+  id          String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  timestamp   DateTime? @db.Timestamptz(6)
+
+  measurement String?
+  field       String?
+  value       String?
+
+  userId      Int?
+  user        user?     @relation(fields: [userId], references: [id])
+
+  podId       Int?
+  pod         pod?      @relation(fields: [podId], references: [id])
+
+  locationId  Int?
+  location    location? @relation(fields: [locationId], references: [id])
+
+  deletedAt   DateTime? @db.Timestamptz(6)
+  createdAt   DateTime  @default(now()) @db.Timestamptz(6)
+  updatedAt   DateTime? @updatedAt @db.Timestamptz(6)
 
   @@index([userId])
   @@index([podId])

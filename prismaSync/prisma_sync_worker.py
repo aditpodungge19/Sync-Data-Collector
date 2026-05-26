@@ -5,7 +5,7 @@ import logging
 from datetime import datetime, timedelta
 from typing import Optional
 
-from prisma.models import session, songs, user_disclaimer, user_rating
+from prisma.models import session, songs, user_disclaimer, user_rating, rating_energy, rating_pleasant
 
 from prismaSync import (
     ENV_CONFIG,
@@ -20,12 +20,9 @@ from prismaSync import (
 log = logging.getLogger("prisma_sync")
 
 
-async def async_main():
+async def async_main(client):
     try:
         server_ids = ENV_CONFIG.load()
-
-        manager = PrismaClientManager()
-        client = await manager.connect()
         log.info("[DEBUG] CENTRAL_MONITORING_KEY_TO_SERVER_ID mapping:")
         for env_key, sid in sorted(CENTRAL_MONITORING_KEY_TO_SERVER_ID.items()):
             log.info(f"  {env_key} -> {sid}")
@@ -54,6 +51,8 @@ async def async_main():
             "session": {},
             "user_disclaimer": {},
             "user_rating": {},
+            "rating_energy": {},
+            "rating_pleasant": {},
         }
 
         for sid in sorted(server_ids):
@@ -73,6 +72,8 @@ async def async_main():
                     last_session_ts_pg: Optional[datetime] = await _get_last_timestamp_for_model(session, pod_code=sid)
                     last_disclaimer_ts_pg: Optional[datetime] = await _get_last_timestamp_for_model(user_disclaimer, pod_code=sid)
                     last_rating_ts_pg: Optional[datetime] = await _get_last_timestamp_for_model(user_rating, pod_code=sid)
+                    last_energy_ts_pg: Optional[datetime] = await _get_last_timestamp_for_model(rating_energy, pod_code=sid)
+                    last_pleasant_ts_pg: Optional[datetime] = await _get_last_timestamp_for_model(rating_pleasant, pod_code=sid)
 
                     overlap = timedelta(minutes=5)
                     if last_song_ts_pg is not None:
@@ -83,11 +84,17 @@ async def async_main():
                         last_disclaimer_ts_pg = last_disclaimer_ts_pg - overlap
                     if last_rating_ts_pg is not None:
                         last_rating_ts_pg = last_rating_ts_pg - overlap
+                    if last_energy_ts_pg is not None:
+                        last_energy_ts_pg = last_energy_ts_pg - overlap
+                    if last_pleasant_ts_pg is not None:
+                        last_pleasant_ts_pg = last_pleasant_ts_pg - overlap
 
                     dynamic_time_range_songs = _to_flux_time_range(last_song_ts_pg, f"songs (pod {sid})")
                     dynamic_time_range_session = _to_flux_time_range(last_session_ts_pg, f"session (pod {sid})")
                     dynamic_time_range_disclaimer = _to_flux_time_range(last_disclaimer_ts_pg, f"user_disclaimer (pod {sid})")
                     dynamic_time_range_rating = _to_flux_time_range(last_rating_ts_pg, f"user_rating (pod {sid})")
+                    dynamic_time_range_energy = _to_flux_time_range(last_energy_ts_pg, f"rating_energy (pod {sid})")
+                    dynamic_time_range_pleasant = _to_flux_time_range(last_pleasant_ts_pg, f"rating_pleasant (pod {sid})")
 
                     last_influx_songs_ts = db_query.get_last_timestamp(measurements=["songs"], time_range="0")
                     if last_influx_songs_ts is not None:
@@ -118,6 +125,18 @@ async def async_main():
                         log.info(f"[INFO] Last Influx user_rating timestamp for {sid}: {last_influx_rating_ts}")
                     else:
                         log.warning(f"[WARNING] No Influx user_rating timestamp found for {sid} (no data)")
+
+                    last_influx_energy_ts = db_query.get_last_timestamp(measurements=["rating_energy"], time_range="0")
+                    if last_influx_energy_ts is not None:
+                        log.info(f"[INFO] Last Influx rating_energy timestamp for {sid}: {last_influx_energy_ts}")
+                    else:
+                        log.warning(f"[WARNING] No Influx rating_energy timestamp found for {sid} (no data)")
+
+                    last_influx_pleasant_ts = db_query.get_last_timestamp(measurements=["rating_pleasant"], time_range="0")
+                    if last_influx_pleasant_ts is not None:
+                        log.info(f"[INFO] Last Influx rating_pleasant timestamp for {sid}: {last_influx_pleasant_ts}")
+                    else:
+                        log.warning(f"[WARNING] No Influx rating_pleasant timestamp found for {sid} (no data)")
 
                     location_lat: float | None = None
                     location_long: float | None = None
@@ -223,9 +242,9 @@ async def async_main():
                     if rating_tables is not None:
                         created_ratings = await sync_service.sync_user_rating(rating_tables)
                         if created_ratings > 0:
-                            print(f"\n[SUCCESS] [{sid}] Synced {created_ratings} user_rating records")
+                            log.info(f"[SUCCESS] [{sid}] Synced {created_ratings} user_rating records")
                         else:
-                            print(f"\n[WARNING] [{sid}] No new user_rating records synced.")
+                            log.warning(f"[WARNING] [{sid}] No new user_rating records synced.")
 
                         latest_pg_rating_after = await _get_last_timestamp_for_model(user_rating, pod_code=sid)
                         if last_influx_rating_ts is not None and latest_pg_rating_after is not None:
@@ -234,6 +253,38 @@ async def async_main():
                             else:
                                 remaining_rating = timedelta(0)
                             remaining_gaps["user_rating"][sid] = remaining_rating
+
+                    energy_tables = db_query.query_rating_energy(time_range=dynamic_time_range_energy)
+                    if energy_tables is not None:
+                        created_energy = await sync_service.sync_rating_energy(energy_tables)
+                        if created_energy > 0:
+                            log.info(f"[SUCCESS] [{sid}] Synced {created_energy} rating_energy records")
+                        else:
+                            log.warning(f"[WARNING] [{sid}] No new rating_energy records synced.")
+
+                        latest_pg_energy_after = await _get_last_timestamp_for_model(rating_energy, pod_code=sid)
+                        if last_influx_energy_ts is not None and latest_pg_energy_after is not None:
+                            if last_influx_energy_ts > latest_pg_energy_after:
+                                remaining_energy = last_influx_energy_ts - latest_pg_energy_after
+                            else:
+                                remaining_energy = timedelta(0)
+                            remaining_gaps["rating_energy"][sid] = remaining_energy
+
+                    pleasant_tables = db_query.query_rating_pleasant(time_range=dynamic_time_range_pleasant)
+                    if pleasant_tables is not None:
+                        created_pleasant = await sync_service.sync_rating_pleasant(pleasant_tables)
+                        if created_pleasant > 0:
+                            log.info(f"[SUCCESS] [{sid}] Synced {created_pleasant} rating_pleasant records")
+                        else:
+                            log.warning(f"[WARNING] [{sid}] No new rating_pleasant records synced.")
+
+                        latest_pg_pleasant_after = await _get_last_timestamp_for_model(rating_pleasant, pod_code=sid)
+                        if last_influx_pleasant_ts is not None and latest_pg_pleasant_after is not None:
+                            if last_influx_pleasant_ts > latest_pg_pleasant_after:
+                                remaining_pleasant = last_influx_pleasant_ts - latest_pg_pleasant_after
+                            else:
+                                remaining_pleasant = timedelta(0)
+                            remaining_gaps["rating_pleasant"][sid] = remaining_pleasant
 
                     # After syncing all data types for this server, run integrity checks
                     try:
@@ -268,37 +319,42 @@ async def async_main():
     except Exception as e:
         log.error(f"[ERROR] {type(e).__name__}: {e}\n{traceback.format_exc()}")
     finally:
-        try:
-            await manager.disconnect()
-        except Exception:
-            log.error(traceback.format_exc())
-        log.info("[INFO] Script completed")
+        log.info("[INFO] Sync cycle completed")
 
 
 def run_influx_postgres_sync_worker(stop_event=None, interval_seconds: float = 10.0) -> None:
     async def run_forever():
-        cycle = 1
-        while True:
-            if stop_event is not None and stop_event.is_set():
-                break
+        manager = PrismaClientManager()
+        client = await manager.connect()
+        try:
+            cycle = 1
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    break
 
-            start = datetime.now()
-            log.info("\n" + "-" * 80)
-            log.info(f"START SYNC CYCLE #{cycle} at {start.isoformat()}".center(80))
-            log.info("-" * 80)
+                start = datetime.now()
+                log.info("\n" + "-" * 80)
+                log.info(f"START SYNC CYCLE #{cycle} at {start.isoformat()}".center(80))
+                log.info("-" * 80)
 
-            await async_main()
+                await async_main(client)
 
-            end = datetime.now()
-            elapsed = (end - start).total_seconds()
-            sleep_secs = max(0.0, interval_seconds - elapsed)
-            log.info(f"[INFO] Cycle #{cycle} completed in {elapsed:.2f}s, sleeping {sleep_secs:.2f}s before next cycle")
+                end = datetime.now()
+                elapsed = (end - start).total_seconds()
+                sleep_secs = max(0.0, interval_seconds - elapsed)
+                log.info(f"[INFO] Cycle #{cycle} completed in {elapsed:.2f}s, sleeping {sleep_secs:.2f}s before next cycle")
 
-            if stop_event is not None and stop_event.is_set():
-                log.info(f"[INFO] Stop flag set, exiting after cycle #{cycle}.")
-                break
+                if stop_event is not None and stop_event.is_set():
+                    log.info(f"[INFO] Stop flag set, exiting after cycle #{cycle}.")
+                    break
 
-            await asyncio.sleep(sleep_secs)
-            cycle += 1
+                await asyncio.sleep(sleep_secs)
+                cycle += 1
+        finally:
+            try:
+                await manager.disconnect()
+            except Exception:
+                log.error(traceback.format_exc())
+            log.info("[INFO] Worker stopped")
 
     asyncio.run(run_forever())

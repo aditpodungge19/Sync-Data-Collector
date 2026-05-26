@@ -19,6 +19,10 @@ class InfluxDBQuery:
         self.bucket = None
         self.default_pod = server_id
 
+    def _detect_org_version(self) -> str:
+        """Return 'v2' or 'v3' for this server, matching the heuristic used by InfluxManager."""
+        return "v2" if "SITE_A" in self.server_id.upper() else "v3"
+
     def load_environment(self):
         if not os.path.exists(self.env_file):
             self.env_file = ".env.example"
@@ -26,8 +30,13 @@ class InfluxDBQuery:
         load_dotenv(self.env_file, override=True)
 
         self.url = os.getenv("INFLUXDB_CENTRAL_URL")
-        self.token = os.getenv("INFLUXDB_CENTRAL_TOKENV2")
-        self.org = os.getenv("INFLUXDB_CENTRAL_ORGV2")
+        org_version = self._detect_org_version()
+        if org_version == "v2":
+            self.token = os.getenv("INFLUXDB_CENTRAL_TOKENV2")
+            self.org = os.getenv("INFLUXDB_CENTRAL_ORGV2")
+        else:
+            self.token = os.getenv("INFLUXDB_CENTRAL_TOKENV3")
+            self.org = os.getenv("INFLUXDB_CENTRAL_ORGV3")
         bucket_env_name = f"CENTRAL_{self.server_id}_BUCKET_MONITORING"
         self.bucket = os.getenv(bucket_env_name)
 
@@ -35,10 +44,12 @@ class InfluxDBQuery:
             print(f"[WARNING] Bucket env {bucket_env_name} not found for server_id={self.server_id}, this server will be skipped in queries.")
 
         if not all([self.url, self.token, self.org]):
+            token_var = f"INFLUXDB_CENTRAL_TOKEN{org_version.upper()}"
+            org_var = f"INFLUXDB_CENTRAL_ORG{org_version.upper()}"
             missing = [var for var, val in [
                 ("INFLUXDB_CENTRAL_URL", self.url),
-                ("INFLUXDB_CENTRAL_TOKENV2", self.token),
-                ("INFLUXDB_CENTRAL_ORGV2", self.org)
+                (token_var, self.token),
+                (org_var, self.org),
             ] if not val]
             raise ValueError(f"Missing required environment variables: {', '.join(missing)}")
 
@@ -97,18 +108,26 @@ class InfluxDBQuery:
     def query_user_rating(self, time_range: str = "0"):
         return self._query_by_measurements(["user_rating"], time_range=time_range)
 
+    def query_rating_energy(self, time_range: str = "0"):
+        return self._query_by_measurements(["rating_energy"], time_range=time_range)
+
+    def query_rating_pleasant(self, time_range: str = "0"):
+        return self._query_by_measurements(["rating_pleasant"], time_range=time_range)
+
     def query_location(self, time_range: str = "0"):
         return self._query_by_measurements(["location"], time_range=time_range)
 
     def query_all_metrics(self, time_range: str = "0"):
         return self._query_by_measurements(
-            ["session", "songs", "user_rating", "user_disclaimer", "location"],
+            ["session", "songs", "user_rating", "user_disclaimer",
+             "rating_energy", "rating_pleasant", "location"],
             time_range=time_range,
         )
 
     def get_last_timestamp(self, measurements: list[str] | None = None, time_range: str = "0") -> Optional[datetime]:
         if measurements is None:
-            measurements = ["session", "songs", "user_rating", "user_disclaimer", "location"]
+            measurements = ["session", "songs", "user_rating", "user_disclaimer",
+                            "rating_energy", "rating_pleasant", "location"]
 
         tables = self._query_by_measurements(measurements, time_range=time_range)
         if not tables:
